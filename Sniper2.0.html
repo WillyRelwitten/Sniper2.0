@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>SHADOW SNIPER v3</title>
+<style>
+  body { margin:0; padding:0; background:#000; overflow:hidden; touch-action:none; font-family:'Courier New', monospace; }
+  canvas { display:block; }
+  #ui {
+    position:absolute; top:12px; left:12px; color:#0f0; pointer-events:none; text-shadow:0 0 8px #0f0; z-index:10;
+    font-size: min(4vw, 22px);
+  }
+  #fireBtn {
+    position:absolute; bottom:25px; right:25px; width:90px; height:90px; background:rgba(220,20,20,0.85);
+    border:4px solid #fff; border-radius:50%; color:white; font-size:18px; font-weight:bold;
+    display:flex; align-items:center; justify-content:center; z-index:100; box-shadow:0 0 20px #f00;
+    user-select:none;
+  }
+  #zoomControls {
+    position:absolute; bottom:30px; left:30px; z-index:100; display:flex; flex-direction:column; gap:8px;
+  }
+  .btn { background:#0a0; color:#000; width:55px; height:55px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:28px; }
+  #startScreen {
+    position:absolute; inset:0; background:rgba(0,0,0,0.92); color:#f00; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; font-size: min(11vw, 62px); text-align:center; z-index:200; cursor:pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <div>SCORE: <span id="score">0</span> ×<span id="combo">1</span></div>
+  <div>KILLS: <span id="kills">0</span> | WIND: <span id="wind">0</span></div>
+</div>
+
+<button id="fireBtn">FIRE</button>
+
+<div id="zoomControls">
+  <div class="btn" id="zoomIn">+</div>
+  <div class="btn" id="zoomOut">–</div>
+</div>
+
+<div id="startScreen">
+  <div>SHADOW SNIPER <span style="font-size:0.35em">v3</span></div>
+  <div style="font-size:0.45em; margin:15px; color:#aaa;">MOBILE READY • NEON RAIN</div>
+  <div style="font-size:0.28em; color:#555; max-width:90%; margin-top:30px;">
+    DRAG = AIM • TAP FIRE or BIG RED BUTTON<br>
+    HOLD LEFT SIDE = STEADY BREATH
+  </div>
+</div>
+
+<script>
+// ============== SHADOW SNIPER v3 — MOBILE FIRST ==============
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, zoom = 1.0;
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+let mouse = {x: W/2, y: H/2, rightDown: false};
+let aimOffset = {x:0, y:0};
+let score = 0, kills = 0, shots = 0, combo = 1;
+let gameRunning = false;
+let wind = 0, lastWindChange = Date.now();
+let isMobile = 'ontouchstart' in window;
+
+const targets = [], particles = [], rain = [];
+
+class Target {
+  constructor(type=0) {
+    this.type = type;
+    this.x = 120 + Math.random()*(W-240);
+    this.y = 140 + Math.random()*(H*0.5);
+    this.size = type===1 ? 52 : 38;
+    this.alive = true;
+    this.headY = this.y - this.size*0.65;
+  }
+}
+
+class Particle {
+  constructor(x,y,color,size=6){this.x=x;this.y=y;this.vx=(Math.random()-0.5)*15;this.vy=(Math.random()-0.5)*15-5;this.life=55;this.color=color;this.size=size;}
+}
+
+// Audio (same punchy sounds)
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playGunshot(){ /* same as v2 */ 
+  const noise = audioCtx.createBufferSource();
+  const buf = audioCtx.createBuffer(1, audioCtx.sampleRate*0.5, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for(let i=0;i<buf.length;i++) data[i]=Math.random()*2-1;
+  noise.buffer=buf;
+  const g = audioCtx.createGain(); g.gain.value=1.3; g.gain.linearRampToValueAtTime(0,audioCtx.currentTime+0.45);
+  const f = audioCtx.createBiquadFilter(); f.type='lowpass'; f.frequency.value=1100;
+  noise.connect(f).connect(g).connect(audioCtx.destination); noise.start();
+}
+function playHit(head){ /* same */ 
+  const o = audioCtx.createOscillator(); o.frequency.value = head?320:170;
+  const g = audioCtx.createGain(); g.gain.value=head?1:0.7; g.gain.linearRampToValueAtTime(0,audioCtx.currentTime+(head?0.4:0.25));
+  o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.6);
+}
+
+// Background & rain (same beautiful system)
+let buildings = [];
+function generateBuildings(){ /* ... */ 
+  buildings=[]; for(let i=0;i<14;i++){
+    const b={x:i*(W/13)-40,w:75+Math.random()*95,h:250+Math.random()*380,windows:[]};
+    for(let wx=0;wx<8;wx++)for(let wy=0;wy<15;wy++)if(Math.random()>0.3)
+      b.windows.push({x:b.x+14+wx*(b.w-28)/8, y:H-b.h+40+wy*24});
+    buildings.push(b);
+  }
+}
+function createRainDrop(){ return {x:Math.random()*W, y:Math.random()*H-400, len:15+Math.random()*22, speed:20+Math.random()*14}; }
+
+function drawBackground(){ /* same neon night city */ 
+  const g = ctx.createLinearGradient(0,0,0,H*0.7); g.addColorStop(0,'#0a0018'); g.addColorStop(1,'#1f0a2e');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#eee'; ctx.beginPath(); ctx.arc(W*0.78,H*0.18,45,0,Math.PI*2); ctx.fill(); // moon
+  ctx.fillStyle='#0a0a12';
+  buildings.forEach(b=>{ ctx.fillRect(b.x,H-b.h,b.w,b.h);
+    ctx.fillStyle='#ff0'; b.windows.forEach(w=>{ if(Math.random()>0.12) ctx.fillRect(w.x,w.y,10,15); });
+    ctx.fillStyle='#0a0a12';
+  });
+  ctx.fillStyle='#050505'; ctx.fillRect(0,H-80,W,80);
+}
+
+function drawRain(){
+  ctx.strokeStyle='rgba(120,200,255,0.65)'; ctx.lineWidth=2;
+  rain.forEach(d=>{
+    ctx.beginPath(); ctx.moveTo(d.x,d.y); ctx.lineTo(d.x+wind*0.7, d.y+d.len); ctx.stroke();
+    d.y += d.speed; d.x += wind*0.45;
+    if(d.y>H){ d.y=-100; d.x=Math.random()*W; }
+  });
+}
+
+function drawScope(aimX,aimY){
+  ctx.save();
+  ctx.fillStyle='rgba(0,0,0,0.85)'; ctx.beginPath(); ctx.arc(W/2,H/2,Math.max(W,H),0,Math.PI*2); ctx.rect(0,0,W,H); ctx.fill();
+  ctx.restore();
+
+  const r = 210 / zoom;
+  ctx.strokeStyle='#0f0'; ctx.lineWidth=26/zoom;
+  ctx.beginPath(); ctx.arc(aimX,aimY,r,0,Math.PI*2); ctx.stroke();
+
+  ctx.lineWidth=4; ctx.beginPath();
+  ctx.moveTo(aimX-r*0.7,aimY); ctx.lineTo(aimX+r*0.7,aimY);
+  ctx.moveTo(aimX,aimY-r*0.7); ctx.lineTo(aimX,aimY+r*0.7); ctx.stroke();
+}
+
+function updateSway(){
+  const t = Date.now()/650;
+  const intensity = mouse.rightDown ? 1.4 : 13;
+  aimOffset.x = Math.sin(t*2.2)*intensity;
+  aimOffset.y = Math.cos(t*1.6)*intensity*0.6;
+}
+
+function spawnTarget(){ if(targets.length < 7) targets.push(new Target(Math.random()<0.35?2:Math.random()<0.45?1:0)); }
+
+function shoot(aimX, aimY){
+  shots++; playGunshot(); combo = Math.min(combo+1,15);
+  const bulletDrop = (aimY - mouse.y)*0.0009;
+  const finalY = aimY + bulletDrop*90 + wind*1.1;
+
+  for(let i=targets.length-1;i>=0;i--){
+    const t=targets[i]; if(!t.alive) continue;
+    if(Math.hypot(aimX-t.x, finalY-t.y) < t.size*1.2){
+      const headshot = Math.abs(finalY - t.headY) < t.size*0.48;
+      t.alive=false; kills++;
+      score += Math.floor((headshot?480:160) * combo * (t.type===1?1.7:1));
+      const col = headshot?'#ff0':'#f33';
+      for(let k=0;k<50;k++) particles.push(new Particle(t.x,t.y-20,col,headshot?8:5));
+      playHit(headshot);
+      return;
+    }
+  }
+}
+
+// Touch controls
+let lastTouchX = W/2, lastTouchY = H/2;
+canvas.addEventListener('touchstart', e=>{
+  if(!gameRunning) return;
+  const touch = e.touches[0];
+  lastTouchX = touch.clientX;
+  lastTouchY = touch.clientY;
+  mouse.x = touch.clientX;
+  mouse.y = touch.clientY;
+  if(e.touches.length > 1) mouse.rightDown = true; // two fingers = steady
+  e.preventDefault();
+}, {passive:false});
+
+canvas.addEventListener('touchmove', e=>{
+  const touch = e.touches[0];
+  mouse.x = touch.clientX;
+  mouse.y = touch.clientY;
+  e.preventDefault();
+});
+
+canvas.addEventListener('touchend', e=>{
+  if(e.touches.length === 0) mouse.rightDown = false;
+});
+
+// Desktop fallback
+canvas.addEventListener('mousemove', e=>{ mouse.x=e.clientX; mouse.y=e.clientY; });
+canvas.addEventListener('mousedown', e=>{ 
+  if(e.button===0) shoot(mouse.x+aimOffset.x, mouse.y+aimOffset.y);
+  if(e.button===2) mouse.rightDown=true;
+});
+canvas.addEventListener('mouseup', ()=> mouse.rightDown=false);
+canvas.addEventListener('contextmenu', e=>e.preventDefault());
+
+// Fire button (mobile)
+document.getElementById('fireBtn').addEventListener('touchstart', e=>{
+  e.preventDefault();
+  shoot(mouse.x + aimOffset.x, mouse.y + aimOffset.y);
+});
+document.getElementById('fireBtn').addEventListener('click', ()=>{ // desktop too
+  shoot(mouse.x + aimOffset.x, mouse.y + aimOffset.y);
+});
+
+// Zoom
+document.getElementById('zoomIn').addEventListener('click',()=>{ zoom = Math.min(2.4, zoom+0.2); });
+document.getElementById('zoomOut').addEventListener('click',()=>{ zoom = Math.max(0.7, zoom-0.2); });
+canvas.addEventListener('wheel', e=>{ zoom = Math.max(0.7, Math.min(2.4, zoom - e.deltaY*0.0015)); });
+
+// Start
+document.getElementById('startScreen').addEventListener('click', ()=>{
+  document.getElementById('startScreen').style.display='none';
+  gameRunning=true;
+  generateBuildings();
+  for(let i=0;i<110;i++) rain.push(createRainDrop());
+  score=kills=shots=0; combo=1; targets.length=particles.length=0;
+  for(let i=0;i<5;i++) spawnTarget();
+});
+
+// Main loop
+function update(){
+  if(!gameRunning) return;
+  updateSway();
+  if(Date.now()-lastWindChange>11000){ wind=(Math.random()-0.5)*11; lastWindChange=Date.now(); }
+  if(Math.random()<0.045) spawnTarget();
+  targets.forEach(t=>{ if(t.alive) t.x += Math.sin(Date.now()/380)* (t.type===2?2.2:0.9); });
+  particles.forEach((p,i)=>{p.x+=p.vx; p.y+=p.vy; p.vy+=0.45; p.life--; if(p.life<=0)particles.splice(i,1);});
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  drawBackground();
+  drawRain();
+
+  const aimX = mouse.x + aimOffset.x;
+  const aimY = mouse.y + aimOffset.y;
+
+  // targets
+  targets.forEach(t=>{
+    if(!t.alive) return;
+    ctx.fillStyle = t.type===1?'#444':'#111';
+    ctx.fillRect(t.x-t.size/2, t.y-t.size*1.45, t.size, t.size*2);
+    ctx.beginPath(); ctx.arc(t.x, t.y-t.size*0.75, t.size*0.48,0,Math.PI*2); ctx.fill();
+  });
+
+  drawScope(aimX, aimY);
+
+  particles.forEach(p=>{
+    ctx.globalAlpha = p.life/55;
+    ctx.fillStyle=p.color;
+    ctx.fillRect(p.x,p.y,p.size,p.size);
+  });
+  ctx.globalAlpha=1;
+}
+
+function loop(){
+  update();
+  draw();
+  document.getElementById('score').textContent = score;
+  document.getElementById('combo').textContent = combo;
+  document.getElementById('kills').textContent = kills;
+  document.getElementById('wind').textContent = wind.toFixed(1);
+  requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
